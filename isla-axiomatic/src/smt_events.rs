@@ -461,6 +461,7 @@ fn dep_rel_target<B: BV>(ev: &AxEvent<B>, shared_state: &SharedState<B>) -> Sexp
             Event::Abstract { name, .. } if shared_state.symtab.to_str(*name) == "zsail_system_register_write" => {
                 return Sexp::True
             }
+            Event::Abstract { name, .. } if shared_state.symtab.to_str(*name) == "zsail_tlbi" => return Sexp::True,
             _ => (),
         }
     }

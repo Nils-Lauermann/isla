@@ -679,6 +679,13 @@ where
                     {
                         footprint.is_system_register_write = true
                     }
+                    // A TLBI's register operand is an address input, as for
+                    // a load or store, so a dependency into it is an addr dependency
+                    Event::Abstract { name, args, .. } if arch.shared_state.symtab.to_str(*name) == "zsail_tlbi" => {
+                        for arg in args {
+                            evrefs.collect_value_taints(arg, events, &mut footprint.mem_addr_taints)
+                        }
+                    }
                     _ => (),
                 }
             }
