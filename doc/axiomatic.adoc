@@ -180,6 +180,15 @@ R30. To facilitate using the assembler names, there is a
 `[registers.renames]` section in the configuration which allows for
 synonyms to underlying Sail model registers.
 
+Some models keep part of a register's state in a second register that
+only the system-register write accessor updates (the Armv9.4 model
+reads a TTBR's base address from the AArch32 TTBR0_NS, TTBR1_NS, VTTBR
+and HTTBR registers). A `[registers.mirrors]` section of
+`"R" = ["A", ...]` entries makes a reset of R in a litmus test also
+reset each A to the same value (truncated or zero-extended to A's
+width), as the write accessor would. An explicit reset of A in the
+test takes precedence.
+
 An important thing about the init section is it sets the register
 values at the beginning of time _before_ any Sail code has been
 (symbolically-)executed by the tool. However, this can be problematic,

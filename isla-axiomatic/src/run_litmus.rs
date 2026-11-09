@@ -41,6 +41,7 @@ use std::thread;
 use std::time::Instant;
 
 use isla_lib::bitvector::BV;
+use isla_lib::config::ISAConfig;
 use isla_lib::error::{ExecError, IslaError};
 use isla_lib::executor;
 use isla_lib::executor::{LocalFrame, TaskId, TaskInterrupt, TaskState, TraceError};
@@ -62,7 +63,7 @@ use crate::axiomatic::{Candidates, ExecutionInfo, ThreadId};
 use crate::footprint_analysis::{footprint_analysis, Footprint, FootprintError};
 use crate::graph::GraphOpts;
 use crate::litmus::exp::{partial_eval, reset_eval, Exp, Partial};
-use crate::litmus::{Litmus, Thread};
+use crate::litmus::{Litmus, Objdump, Thread};
 use crate::page_table::setup::{armv8_litmus_page_tables, PageTableSetup, SetupError};
 use crate::smt_events::smt_of_candidate;
 use crate::smt_model::Model;
@@ -180,6 +181,59 @@ pub struct LitmusSetup<B> {
     pub discarded: u32,
 }
 
+/// Width of a register declared as `bits(n)` or as a single-field bitfield
+/// struct `{ bits : bits(n) }`, the two shapes a litmus reset can target.
+fn register_bit_width<B: BV>(reg: Name, shared_state: &SharedState<B>) -> Option<u32> {
+    match shared_state.registers.get(&reg)? {
+        Ty::Bits(width) => Some(*width),
+        Ty::Struct(struct_name) => {
+            let mut fields = shared_state.typedefs().structs.get(struct_name)?.iter();
+            match (fields.next(), fields.next()) {
+                (Some((_, Ty::Bits(width))), None) => Some(*width),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Evaluate a litmus reset table. A whole-register reset of a register listed
+/// in the configuration's `[registers.mirrors]` is also applied to each of its
+/// mirror registers, the way the ISA's system-register write accessor would
+/// (Armv9.4 reads a TTBR's base from the AArch32 TTBR0_NS/TTBR1_NS/VTTBR/HTTBR,
+/// so a reset of `_TTBR0_EL1` alone never reaches the translation walk). A
+/// value wider than the mirror is truncated; narrower values are zero-extended
+/// and wrapped by the executor. An explicit reset of a mirror register in the
+/// test wins over the mirrored value.
+fn resets_with_mirrors<B: BV>(
+    resets: &HashMap<Loc<Name>, Exp<String>>,
+    all_addrs: &HashMap<String, u64>,
+    objdump: &Objdump,
+    isa_config: &ISAConfig<B>,
+    shared_state: &SharedState<B>,
+) -> HashMap<Loc<Name>, Reset<B>> {
+    let mut evaluated: HashMap<Loc<Name>, Reset<B>> =
+        resets.iter().map(|(loc, exp)| (loc.clone(), reset_eval(exp, all_addrs, objdump))).collect();
+
+    for (loc, exp) in resets {
+        let Loc::Id(primary) = loc else { continue };
+        for mirror in isa_config.register_mirrors.get(primary).into_iter().flatten() {
+            let mirror_loc = Loc::Id(*mirror);
+            if evaluated.contains_key(&mirror_loc) {
+                continue;
+            }
+            let inner: Reset<B> = reset_eval(exp, all_addrs, objdump);
+            let width = register_bit_width(*mirror, shared_state);
+            let reset: Reset<B> = Arc::new(move |memory, typedefs, solver| match (inner(memory, typedefs, solver)?, width) {
+                (Val::Bits(bv), Some(width)) if bv.len() > width => Ok(Val::Bits(bv.extract(width - 1, 0).unwrap())),
+                (value, _) => Ok(value),
+            });
+            evaluated.insert(mirror_loc, reset);
+        }
+    }
+    evaluated
+}
+
 /// Run each thread in a litmus test symbolically, and returns a vector of
 /// traces for each litmus threads and the final assertion
 pub fn run_litmus_setup<B, F, E>(
@@ -272,21 +326,14 @@ where
         .threads
         .iter()
         .map(|thread| {
-            let reset = thread
-                .reset()
-                .iter()
-                .map(|(loc, exp)| (loc.clone(), reset_eval(exp, all_addrs, &litmus.objdump)))
-                .collect();
+            let reset = resets_with_mirrors(thread.reset(), all_addrs, &litmus.objdump, isa_config, shared_state);
 
             let mut task_state =
                 TaskState::new().with_reset_registers(reset).with_zero_announce_exit(isa_config.zero_announce_exit);
 
             for (n, interrupt) in thread.interrupts().iter().enumerate() {
-                let reset = interrupt
-                    .reset
-                    .iter()
-                    .map(|(loc, exp)| (loc.clone(), reset_eval(exp, all_addrs, &litmus.objdump)))
-                    .collect();
+                let reset =
+                    resets_with_mirrors(&interrupt.reset, all_addrs, &litmus.objdump, isa_config, shared_state);
                 log!(log::LITMUS, &format!("Adding interrupt at {:x}", interrupt.at));
                 task_state.add_interrupt(TaskInterrupt::new(n as u8, isa_config.pc, B::from_u64(interrupt.at), reset));
             }

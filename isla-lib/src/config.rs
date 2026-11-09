@@ -487,6 +487,51 @@ fn get_register_renames(config: &Value, symtab: &Symtab) -> Result<HashMap<Strin
     }
 }
 
+/// `[registers.mirrors]`: `"R" = ["A", ...]` means a litmus reset of register R is also
+/// applied to each register A. Needed where the ISA model keeps part of a register's
+/// state in another register that only the system-register write accessor updates (Armv9.4
+/// TTBRs read their base address from the AArch32 TTBR0_NS/TTBR1_NS/VTTBR/HTTBR). Names on
+/// both sides go through `[registers.renames]` first, so the key for a renamed register is
+/// the register the litmus reset actually lands in.
+fn get_register_mirrors(
+    config: &Value,
+    symtab: &Symtab,
+    renames: &HashMap<String, Name>,
+) -> Result<HashMap<Name, Vec<Name>>, String> {
+    let resolve = |s: &str| renames.get(s).copied().or_else(|| symtab.get(&zencode::encode(s)));
+
+    let Some(mirrors) =
+        config.get("registers").and_then(|registers| registers.as_table()).and_then(|registers| registers.get("mirrors"))
+    else {
+        return Ok(HashMap::new());
+    };
+    let Some(mirrors) = mirrors.as_table() else {
+        return Err("registers.mirrors should be a table of <register> = [<register>, ...] pairs".to_string());
+    };
+
+    let mut result = HashMap::new();
+    for (name, aliases) in mirrors {
+        let Some(register) = resolve(name) else {
+            return Err(format!("Could not find register {} when parsing registers.mirrors in configuration", name));
+        };
+        let Some(aliases) = aliases.as_array() else {
+            return Err(format!("registers.mirrors entry {} should be an array of register names", name));
+        };
+        let mut targets = Vec::new();
+        for alias in aliases {
+            let Some(alias) = alias.as_str().and_then(resolve) else {
+                return Err(format!(
+                    "Could not find register {} when parsing registers.mirrors.{} in configuration",
+                    alias, name
+                ));
+            };
+            targets.push(alias)
+        }
+        result.insert(register, targets);
+    }
+    Ok(result)
+}
+
 fn get_translation_function(config: &Value, symtab: &Symtab) -> Result<Option<Name>, String> {
     if let Some(value) = config.get("translation_function") {
         if let Some(string) = value.as_str() {
@@ -657,6 +702,8 @@ pub struct ISAConfig<B> {
     pub function_assumptions: Vec<(String, Vec<Option<Exp<Loc<String>>>>, Exp<Loc<String>>)>,
     /// Register synonyms to rename
     pub register_renames: HashMap<String, Name>,
+    /// Registers that a litmus reset of a register is also applied to
+    pub register_mirrors: HashMap<Name, Vec<Name>>,
     /// Registers to ignore during footprint analysis
     pub ignored_registers: HashSet<Name>,
     /// Relaxed registers
@@ -701,6 +748,9 @@ impl<B: BV> ISAConfig<B> {
 
         let toolchain = get_toolchain(&config, toolchain_name)?;
 
+        let register_renames = get_register_renames(&config, symtab)?;
+        let register_mirrors = get_register_mirrors(&config, symtab, &register_renames)?;
+
         Ok(ISAConfig {
             pc: get_program_counter(&config, symtab)?,
             register_event_sets: get_register_event_sets(&config, symtab)?,
@@ -725,7 +775,8 @@ impl<B: BV> ISAConfig<B> {
             reset_constraints: get_reset_constraints(&config)?,
             const_primops: get_const_primops(&config, symtab, type_info)?,
             function_assumptions: Vec::new(),
-            register_renames: get_register_renames(&config, symtab)?,
+            register_renames,
+            register_mirrors,
             ignored_registers: get_registers_set(&config, "ignore", symtab)?,
             relaxed_registers: get_registers_set(&config, "relaxed", symtab)?,
             probes: HashSet::new(),

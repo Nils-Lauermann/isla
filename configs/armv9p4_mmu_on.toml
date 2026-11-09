@@ -234,7 +234,9 @@ ignore = [
 "FEAT_PAN_IMPLEMENTED" = true
 "FEAT_PMUv3p1_IMPLEMENTED" = false
 "FEAT_RDM_IMPLEMENTED" = false
-"FEAT_VHE_IMPLEMENTED" = false
+# VHE on, otherwise HCR_EL2.E2H is ignored and a test asking for the EL2&0
+# regime silently runs in the EL2 one (no ASIDs, no TTBR1_EL2)
+"FEAT_VHE_IMPLEMENTED" = true
 "FEAT_VMID16_IMPLEMENTED" = false
 "FEAT_AA32BF16_IMPLEMENTED" = false
 "FEAT_AA32HPD_IMPLEMENTED" = false
@@ -472,9 +474,11 @@ ignore = [
 "HTTBR" = "{bits = 0x0000000000300000 }"
 # ...but then TTBR0 is further dispatched to an underlying secure/nonsecure version.
 "TTBR0_NS" = "{bits = 0x0000000000300000 }"
+"TTBR1_NS" = "{bits = 0x0000000000300000 }"
 # ... but the upper bits still need to be constrained in the full 128-bit AArch64 registers
 # ... by setting the register to B64 0 isla knows to zero the whole thing when it reads from it?
 "_TTBR0_EL1" = "{bits = 0x00000000000000000000000000000000 }"
+"_TTBR1_EL1" = "{bits = 0x00000000000000000000000000000000 }"
 "_TTBR0_EL2" = "{bits = 0x00000000000000000000000000000000 }"
 "_VTTBR_EL2" = "{bits = 0x00000000000000000000000000000000 }"
 
@@ -567,3 +571,14 @@ ignore = [
 "TTBR0_EL2" = "_TTBR0_EL2"
 "TTBR1_EL1" = "_TTBR1_EL1"
 "VTTBR_EL2" = "_VTTBR_EL2"
+
+# The AArch64 TTBRs above are 128-bit registers whose base address is read from
+# the AArch32 alias registers (TTBR0_EL1_read takes bits 63:0 from TTBR0_NS,
+# TTBR1_EL1_read from TTBR1_NS, VTTBR_EL2_read from VTTBR, TTBR0_EL2_read bits
+# 47:1 from HTTBR). Only the MSR write accessor updates both, so a litmus reset
+# of the AArch64 name must be mirrored to the alias or the walk ignores it.
+[registers.mirrors]
+"TTBR0_EL1" = ["TTBR0_NS"]
+"TTBR1_EL1" = ["TTBR1_NS"]
+"VTTBR_EL2" = ["VTTBR"]
+"TTBR0_EL2" = ["HTTBR"]
