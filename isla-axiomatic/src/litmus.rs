@@ -1231,6 +1231,7 @@ impl<B: BV> Litmus<B> {
     pub fn latex_id(&self) -> String {
         let mut name: String = self.name.clone();
         let replacements = [
+            ("/", "_"),
             ("-", ""),
             ("_", ""),
             ("+", "plus"),
