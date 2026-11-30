@@ -310,7 +310,7 @@ fn handle_request() -> Result<Response, Box<dyn Error>> {
     };
     let mut mm_compiled = Vec::new();
     if let Err(compile_error) =
-        compile_memory_model(&mm, iarch.shared_state.typedefs(), &mm_arena, &Vec::new(), &mut sexps, &mut mm_symtab, &mut mm_compiled)
+        compile_memory_model(&mm, iarch.shared_state.typedefs(), &mm_arena, &Vec::new(), &mut sexps, &mut mm_symtab, &mut mm_compiled, false)
     {
         return Ok(Response::Error { message: memory_model::format_error(&compile_error) })
     }

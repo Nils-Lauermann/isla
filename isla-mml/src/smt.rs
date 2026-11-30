@@ -121,7 +121,7 @@ pub struct SexpArena {
     pub ev1: SexpId,
     pub ev2: SexpId,
     pub int_ty: SexpId,
-    pub lt : SexpId,
+    pub lt: SexpId,
 }
 
 impl Index<SexpId> for SexpArena {
@@ -1002,6 +1002,7 @@ pub fn compile_check(
     sexps: &mut SexpArena,
     symtab: &mut Symtab,
     compiled: &mut Vec<SexpId>,
+    clock_encoding: bool,
 ) -> Result<SexpId, Error> {
     Ok(match check {
         Check::Empty => {
@@ -1032,7 +1033,14 @@ pub fn compile_check(
             compile_exp(&exps[exp], &[ev, ev], typedefs, exps, sexps, symtab, compiled)?
         }
 
-        Check::Acyclic => compile_clock(&exps[exp], typedefs, exps, sexps, symtab, compiled)?,
+        Check::Acyclic if clock_encoding => compile_clock(&exps[exp], typedefs, exps, sexps, symtab, compiled)?,
+
+        Check::Acyclic => {
+            let trancl =
+                compile_closure(false, &exps[exp], &[sexps.ev1, sexps.ev1], typedefs, exps, sexps, symtab, compiled)?;
+            let not_trancl = sexps.alloc(Sexp::List(vec![sexps.not, trancl]));
+            sexps.alloc_multi_forall_sexp(&[(sexps.ev1, sexps.event)], not_trancl)
+        }
 
         Check::NonAcyclic => {
             let ev = sexps.alloc(Sexp::Event(fresh()));
@@ -1050,6 +1058,7 @@ pub fn compile_def(
     sexps: &mut SexpArena,
     symtab: &mut Symtab,
     compiled: &mut Vec<SexpId>,
+    clock_encoding: bool,
 ) -> Result<(), Error> {
     match &def.node {
         Def::Let(f, extra_params, annot, body) => {
@@ -1105,7 +1114,7 @@ pub fn compile_def(
         }
 
         Def::Flag(check, exp, as_name) => {
-            let constraint = compile_check(*check, *exp, typedefs, exps, sexps, symtab, compiled)?;
+            let constraint = compile_check(*check, *exp, typedefs, exps, sexps, symtab, compiled, clock_encoding)?;
 
             let as_name = sexps.alloc(Sexp::Atom(*as_name));
             compiled.push(sexps.alloc(Sexp::List(vec![sexps.define_const, as_name, sexps.bool_ty, constraint])));
@@ -1113,7 +1122,7 @@ pub fn compile_def(
         }
 
         Def::Check(check, exp, as_name) => {
-            let constraint = compile_check(*check, *exp, typedefs, exps, sexps, symtab, compiled)?;
+            let constraint = compile_check(*check, *exp, typedefs, exps, sexps, symtab, compiled, clock_encoding)?;
 
             let as_name = sexps.alloc(Sexp::Atom(*as_name));
             let named_constraint = sexps.alloc(Sexp::List(vec![sexps.exclamation, constraint, sexps.named, as_name]));
@@ -1215,11 +1224,12 @@ pub fn compile_memory_model(
     sexps: &mut SexpArena,
     symtab: &mut Symtab,
     compiled: &mut Vec<SexpId>,
+    clock_encoding: bool,
 ) -> Result<(), Error> {
     compile_variants(mm, model_variants, sexps, symtab, compiled)?;
 
     for def in mm.defs.iter() {
-        compile_def(def, typedefs, exps, sexps, symtab, compiled)?
+        compile_def(def, typedefs, exps, sexps, symtab, compiled, clock_encoding)?
     }
     Ok(())
 }

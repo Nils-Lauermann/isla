@@ -189,7 +189,7 @@ fn make_cmdline_opts() -> getopts::Options {
         "A directory to cache intermediate results. The default is TMPDIR if set, otherwise /tmp",
         "<path>",
     );
-
+    opts.optflag("", "clock-encoding", "Encode acyclicity checks with an Int clock instead of a transitive closure");
     opts
 }
 
@@ -471,6 +471,7 @@ fn isla_main() -> i32 {
     };
     let mut mm_compiled = Vec::new();
     let variants = matches.opt_strs("variant");
+    let clock_encoding = matches.opt_present("clock-encoding");
     if let Err(compile_error) = compile_memory_model(
         &mm,
         iarch.shared_state.typedefs(),
@@ -479,6 +480,7 @@ fn isla_main() -> i32 {
         &mut sexps,
         &mut mm_symtab,
         &mut mm_compiled,
+        clock_encoding,
     ) {
         eprintln!("{}", memory_model::format_error(&compile_error));
         return 1;
