@@ -120,6 +120,8 @@ pub struct SexpArena {
     pub index: SexpId,
     pub ev1: SexpId,
     pub ev2: SexpId,
+    pub int_ty: SexpId,
+    pub lt: SexpId,
 }
 
 impl Index<SexpId> for SexpArena {
@@ -164,6 +166,8 @@ impl SexpArena {
         let index = arena.alloc(Sexp::Atom(INDEX.name()));
         let ev1 = arena.alloc(Sexp::Event(1));
         let ev2 = arena.alloc(Sexp::Event(2));
+        let int_ty = arena.alloc(Sexp::Atom(INT.name()));
+        let lt = arena.alloc(Sexp::Atom(LT.name()));
 
         SexpArena {
             and,
@@ -197,6 +201,8 @@ impl SexpArena {
             index,
             ev1,
             ev2,
+            int_ty,
+            lt,
         }
     }
 
@@ -939,6 +945,35 @@ fn compile_closure(
     }
 }
 
+fn compile_clock(
+    exp: &Spanned<Exp>,
+    typedefs: Typedefs,
+    exps: &ExpArena,
+    sexps: &mut SexpArena,
+    symtab: &mut Symtab,
+    compiled: &mut Vec<SexpId>,
+) -> Result<SexpId, Error> {
+    let clock_id = sexps.alloc(Sexp::Atom(symtab.intern_owned(format!("__clock{}", fresh()))));
+
+    let declaration_type = sexps.alloc(Sexp::List(vec![sexps.event]));
+    let declaration = sexps.alloc(Sexp::List(vec![sexps.declare_fun, clock_id, declaration_type, sexps.int_ty]));
+    compiled.push(declaration);
+
+    let ev1 = sexps.alloc(Sexp::Event(fresh()));
+    let ev2 = sexps.alloc(Sexp::Event(fresh()));
+
+    let clock1 = sexps.alloc(Sexp::List(vec![clock_id, ev1]));
+    let clock2 = sexps.alloc(Sexp::List(vec![clock_id, ev2]));
+    let clock_1_2 = sexps.alloc(Sexp::List(vec![sexps.lt, clock1, clock2]));
+
+    let exp = compile_exp(exp, &[ev1, ev2], typedefs, exps, sexps, symtab, compiled)?;
+
+    let monotone = sexps.alloc(Sexp::List(vec![sexps.implies, exp, clock_1_2]));
+    let monotone = sexps.alloc_multi_forall_sexp(&[(ev1, sexps.event), (ev2, sexps.event)], monotone);
+
+    Ok(monotone)
+}
+
 pub fn compile_let_annot(
     ret_ty: &TyAnnot,
     sexps: &mut SexpArena,
@@ -967,6 +1002,7 @@ pub fn compile_check(
     sexps: &mut SexpArena,
     symtab: &mut Symtab,
     compiled: &mut Vec<SexpId>,
+    clock_encoding: bool,
 ) -> Result<SexpId, Error> {
     Ok(match check {
         Check::Empty => {
@@ -997,6 +1033,8 @@ pub fn compile_check(
             compile_exp(&exps[exp], &[ev, ev], typedefs, exps, sexps, symtab, compiled)?
         }
 
+        Check::Acyclic if clock_encoding => compile_clock(&exps[exp], typedefs, exps, sexps, symtab, compiled)?,
+
         Check::Acyclic => {
             let trancl =
                 compile_closure(false, &exps[exp], &[sexps.ev1, sexps.ev1], typedefs, exps, sexps, symtab, compiled)?;
@@ -1020,6 +1058,7 @@ pub fn compile_def(
     sexps: &mut SexpArena,
     symtab: &mut Symtab,
     compiled: &mut Vec<SexpId>,
+    clock_encoding: bool,
 ) -> Result<(), Error> {
     match &def.node {
         Def::Let(f, extra_params, annot, body) => {
@@ -1075,7 +1114,7 @@ pub fn compile_def(
         }
 
         Def::Flag(check, exp, as_name) => {
-            let constraint = compile_check(*check, *exp, typedefs, exps, sexps, symtab, compiled)?;
+            let constraint = compile_check(*check, *exp, typedefs, exps, sexps, symtab, compiled, clock_encoding)?;
 
             let as_name = sexps.alloc(Sexp::Atom(*as_name));
             compiled.push(sexps.alloc(Sexp::List(vec![sexps.define_const, as_name, sexps.bool_ty, constraint])));
@@ -1083,7 +1122,7 @@ pub fn compile_def(
         }
 
         Def::Check(check, exp, as_name) => {
-            let constraint = compile_check(*check, *exp, typedefs, exps, sexps, symtab, compiled)?;
+            let constraint = compile_check(*check, *exp, typedefs, exps, sexps, symtab, compiled, clock_encoding)?;
 
             let as_name = sexps.alloc(Sexp::Atom(*as_name));
             let named_constraint = sexps.alloc(Sexp::List(vec![sexps.exclamation, constraint, sexps.named, as_name]));
@@ -1185,11 +1224,12 @@ pub fn compile_memory_model(
     sexps: &mut SexpArena,
     symtab: &mut Symtab,
     compiled: &mut Vec<SexpId>,
+    clock_encoding: bool,
 ) -> Result<(), Error> {
     compile_variants(mm, model_variants, sexps, symtab, compiled)?;
 
     for def in mm.defs.iter() {
-        compile_def(def, typedefs, exps, sexps, symtab, compiled)?
+        compile_def(def, typedefs, exps, sexps, symtab, compiled, clock_encoding)?
     }
     Ok(())
 }
