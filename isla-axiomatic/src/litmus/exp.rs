@@ -414,7 +414,38 @@ fn mkdesc<B: BV>(
     }
 
     if have_table {
-        primop::or_bits(table, Val::Bits(B::from_u64(0b11)), solver, SourceLoc::unknown())
+        // table attributes (bits 63:59) may be given as keyword arguments
+        let mut attrs = S1PageAttrs::unknown();
+        for (attr, arg) in kw_args.drain() {
+            if !S1PageAttrs::table_fields().iter().any(|info| info.0 == attr) {
+                return Err(ExecError::Type(
+                    format!("mkdesc attribute {} is not a table descriptor attribute", attr),
+                    SourceLoc::unknown(),
+                ));
+            }
+            let arg = match arg {
+                Val::Bits(bv) => bv,
+                _ => {
+                    return Err(ExecError::Type(
+                        format!("mkdesc attribute {} must be a bitvector", attr),
+                        SourceLoc::unknown(),
+                    ))
+                }
+            };
+            if attrs.set_field(&attr, arg).is_none() {
+                return Err(ExecError::Type(
+                    format!("mkdesc attribute {} length is incorrect", attr),
+                    SourceLoc::unknown(),
+                ));
+            }
+        }
+        let (attrs, _) = attrs.bits();
+        primop::or_bits(
+            primop::or_bits(table, Val::Bits(B::from_u64(0b11)), solver, SourceLoc::unknown())?,
+            Val::Bits(B::from_u64(attrs & (0b11111 << 59))),
+            solver,
+            SourceLoc::unknown(),
+        )
     } else {
         let (attrs, _) = S1PageAttrs::default().bits();
         primop::or_bits(
@@ -436,6 +467,12 @@ fn mkdesc3<B: BV, P: Default + PageAttrs>(
     let mut attrs = P::default();
 
     for (attr, arg) in kw_args.drain() {
+        if S1PageAttrs::table_fields().iter().any(|info| info.0 == attr) {
+            return Err(ExecError::Type(
+                format!("mkdesc3 attribute {} is a table descriptor attribute, use mkdesc1 or mkdesc2", attr),
+                SourceLoc::unknown(),
+            ));
+        }
         let arg = match arg {
             Val::Bits(bv) => bv,
             _ => {

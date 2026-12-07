@@ -672,7 +672,7 @@ impl<'ev, B: BV> ExecutionInfo<'ev, B> {
         let (attr_mask, default) =
             if region == "stage 1" { (s1_attr_mask, s1_default) } else { (s2_attr_mask, s2_default) };
         let attr_bits = initial & attr_mask;
-        // attr_bits == 1: likely a table descriptor
+        // attr_bits == 1: likely a table descriptor without table attributes
         // attr_bits == default: standard page/block attrs
         // Note: an invalid entry (Valid=0) is non-default and interesting
         attr_bits != 1 && attr_bits != default

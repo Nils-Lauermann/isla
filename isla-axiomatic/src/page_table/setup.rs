@@ -74,7 +74,7 @@ pub enum SetupError {
     WalkError(String),
     AddressError(String),
     Exec(ExecError),
-    BadPageAttrsField { stage: usize, field: String, bits: String },
+    BadPageAttrsField { stage: usize, kind: &'static str, field: String, bits: String },
     Arity { name: String, got: usize, expected: usize },
 }
 
@@ -95,8 +95,8 @@ impl fmt::Display for SetupError {
             AddressError(err) => write!(f, "Error while generating addresses: {}", err),
             Type(desc) => write!(f, "{}", desc),
             Exec(err) => write!(f, "{}", err),
-            BadPageAttrsField { stage, field, bits } => {
-                write!(f, "Bad attribute field {} = {} for stage {} descriptor", field, bits, stage)
+            BadPageAttrsField { stage, kind, field, bits } => {
+                write!(f, "Bad attribute field {} = {} for stage {} {} descriptor", field, bits, stage, kind)
             }
             Arity { name, got, expected } => {
                 write!(f, "Function {} got {} arguments, expected {}", name, got, expected)
@@ -669,15 +669,25 @@ pub enum Attrs {
     Stages(Box<Attrs>, Box<Attrs>),
 }
 
-fn with_fields<B: BV, A: PageAttrs>(mut attrs: A, stage: usize, fields: &[(String, String)]) -> Result<A, SetupError> {
+const LEAF: &str = "block or page";
+const TABLE: &str = "table";
+
+/// Apply the fields to attrs. Only names in allowed are accepted, so
+/// a mapping takes just the fields of its descriptor kind.
+fn with_fields<B: BV, A: PageAttrs>(
+    mut attrs: A,
+    stage: usize,
+    kind: &'static str,
+    allowed: &[(&str, u64, u64)],
+    fields: &[(String, String)],
+) -> Result<A, SetupError> {
     for (field, bits) in fields.iter() {
-        if let Some(bits) = B::from_str(bits) {
-            if attrs.set_field(field, bits).is_none() {
-                return Err(SetupError::BadPageAttrsField { stage, field: field.to_string(), bits: bits.to_string() });
-            }
-        } else {
-            return Err(SetupError::BadPageAttrsField { stage, field: field.to_string(), bits: bits.to_string() });
+        let bad = || SetupError::BadPageAttrsField { stage, kind, field: field.to_string(), bits: bits.to_string() };
+        if !allowed.iter().any(|info| info.0 == field) {
+            return Err(bad());
         }
+        let bits = B::from_str(bits).ok_or_else(bad)?;
+        attrs.set_field(field, bits).ok_or_else(bad)?;
     }
     Ok(attrs)
 }
@@ -685,7 +695,9 @@ fn with_fields<B: BV, A: PageAttrs>(mut attrs: A, stage: usize, fields: &[(Strin
 impl Attrs {
     fn stage1<B: BV>(&self) -> Result<S1PageAttrs, SetupError> {
         match self {
-            Attrs::Default(fields) => with_fields::<B, _>(S1PageAttrs::default(), 1, fields),
+            Attrs::Default(fields) => {
+                with_fields::<B, _>(S1PageAttrs::default(), 1, LEAF, S1PageAttrs::fields(), fields)
+            }
             Attrs::Code => Ok(S1PageAttrs::code()),
             Attrs::Stages(s1, _) => s1.stage1::<B>(),
         }
@@ -693,9 +705,30 @@ impl Attrs {
 
     fn stage2<B: BV>(&self) -> Result<S2PageAttrs, SetupError> {
         match self {
-            Attrs::Default(fields) => with_fields::<B, _>(S2PageAttrs::default(), 2, fields),
+            Attrs::Default(fields) => {
+                with_fields::<B, _>(S2PageAttrs::default(), 2, LEAF, S2PageAttrs::fields(), fields)
+            }
             Attrs::Code => Ok(S2PageAttrs::code()),
             Attrs::Stages(_, s2) => s2.stage2::<B>(),
+        }
+    }
+
+    fn stage1_table<B: BV>(&self) -> Result<S1PageAttrs, SetupError> {
+        match self {
+            Attrs::Default(fields) => {
+                with_fields::<B, _>(S1PageAttrs::default(), 1, TABLE, S1PageAttrs::table_fields(), fields)
+            }
+            Attrs::Code => Err(SetupError::Type("code attributes on a table descriptor".to_string())),
+            Attrs::Stages(s1, _) => s1.stage1_table::<B>(),
+        }
+    }
+
+    // a stage 2 table descriptor has no attributes
+    fn stage2_table<B: BV>(&self) -> Result<S2PageAttrs, SetupError> {
+        match self {
+            Attrs::Default(fields) => with_fields::<B, _>(S2PageAttrs::default(), 2, TABLE, &[], fields),
+            Attrs::Code => Err(SetupError::Type("code attributes on a table descriptor".to_string())),
+            Attrs::Stages(_, s2) => s2.stage2_table::<B>(),
         }
     }
 }
@@ -794,15 +827,19 @@ fn maps_to<B: BV>(from: TVal, to: TVal, attrs: &Attrs, level: u64, ctx: &mut Ctx
         /* va/ipa -> tpa */
         (TVal::VA(va), TVal::TPA(pa)) => {
             let s1_level0 = ctx.s1_level0()?;
-            let s1_walk =
-                ctx.s1_tables()?.map(s1_level0, va, pa, true, attrs.stage1::<B>()?, level).ok_or(MappingFailure)?;
+            let s1_walk = ctx
+                .s1_tables()?
+                .map(s1_level0, va, pa, true, attrs.stage1_table::<B>()?, level)
+                .ok_or(MappingFailure)?;
             Walk { stage1: Some(s1_walk), stage2: None }
         }
 
         (TVal::IPA(ipa), TVal::TPA(pa)) => {
             let s2_level0 = ctx.s2_level0()?;
-            let s2_walk =
-                ctx.s2_tables()?.map(s2_level0, ipa, pa, true, attrs.stage2::<B>()?, level).ok_or(MappingFailure)?;
+            let s2_walk = ctx
+                .s2_tables()?
+                .map(s2_level0, ipa, pa, true, attrs.stage2_table::<B>()?, level)
+                .ok_or(MappingFailure)?;
             Walk { stage1: None, stage2: Some(s2_walk) }
         }
 
@@ -873,7 +910,7 @@ fn _maybe_maps_to<B: BV>(
             let s1_level0 = ctx.s1_level0()?;
             let s1_walk = ctx
                 .s1_tables()?
-                .maybe_map(s1_level0, va, pa, true, attrs.stage1::<B>()?, level)
+                .maybe_map(s1_level0, va, pa, true, attrs.stage1_table::<B>()?, level)
                 .ok_or(MappingFailure)?;
             Walk { stage1: Some(s1_walk), stage2: None }
         }
@@ -882,7 +919,7 @@ fn _maybe_maps_to<B: BV>(
             let s2_level0 = ctx.s2_level0()?;
             let s2_walk = ctx
                 .s2_tables()?
-                .maybe_map(s2_level0, ipa, pa, true, attrs.stage2::<B>()?, level)
+                .maybe_map(s2_level0, ipa, pa, true, attrs.stage2_table::<B>()?, level)
                 .ok_or(MappingFailure)?;
             Walk { stage1: None, stage2: Some(s2_walk) }
         }

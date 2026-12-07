@@ -66,6 +66,11 @@ pub struct S1PageAttrs {
     ns: Option<bool>,
     attr_indx: Option<u8>,
     valid: Option<bool>,
+    // table descriptor attributes, bits 63:59
+    ns_table: Option<bool>,
+    ap_table: Option<u8>,
+    uxn_table: Option<bool>,
+    pxn_table: Option<bool>,
 }
 
 // Names identical to ARM ARM
@@ -83,6 +88,11 @@ const S1_PAGE_ATTR_FIELDS: [(&str, u64, u64); 11] = [
     ("Valid", 0, 0),
 ];
 
+// Table descriptor attributes, stage 1 only. Not in fields(): on a block or
+// page descriptor these bits have other uses
+const S1_TABLE_ATTR_FIELDS: [(&str, u64, u64); 4] =
+    [("NSTable", 63, 63), ("APTable", 62, 61), ("UXNTable", 60, 60), ("PXNTable", 59, 59)];
+
 impl Default for S1PageAttrs {
     fn default() -> Self {
         S1PageAttrs {
@@ -97,6 +107,10 @@ impl Default for S1PageAttrs {
             ns: Some(false),
             attr_indx: Some(0b000),
             valid: Some(true),
+            ns_table: Some(false),
+            ap_table: Some(0b00),
+            uxn_table: Some(false),
+            pxn_table: Some(false),
         }
     }
 }
@@ -115,6 +129,10 @@ impl S1PageAttrs {
             ns: Some(false),
             attr_indx: Some(0b000),
             valid: Some(true),
+            ns_table: Some(false),
+            ap_table: Some(0b00),
+            uxn_table: Some(false),
+            pxn_table: Some(false),
         }
     }
 }
@@ -223,6 +241,13 @@ macro_rules! attr_u8 {
     }
 }
 
+impl S1PageAttrs {
+    /// The fields of a table descriptor, same format as fields()
+    pub fn table_fields() -> &'static [(&'static str, u64, u64)] {
+        &S1_TABLE_ATTR_FIELDS
+    }
+}
+
 impl PageAttrs for S1PageAttrs {
     fn unknown() -> Self {
         S1PageAttrs {
@@ -237,6 +262,10 @@ impl PageAttrs for S1PageAttrs {
             ns: None,
             attr_indx: None,
             valid: None,
+            ns_table: None,
+            ap_table: None,
+            uxn_table: None,
+            pxn_table: None,
         }
     }
 
@@ -260,11 +289,32 @@ impl PageAttrs for S1PageAttrs {
         attr_u8!(self.attr_indx, 4, 2, set, unknown);
         attr_bool!(self.valid, 0, set, unknown);
 
+        attr_bool!(self.ns_table, 63, set, unknown);
+        attr_u8!(self.ap_table, 62, 61, set, unknown);
+        attr_bool!(self.uxn_table, 60, set, unknown);
+        attr_bool!(self.pxn_table, 59, set, unknown);
+
         (set, unknown)
     }
 
     fn set<B: BV>(&self, desc: Sym, solver: &mut Solver<B>) {
         use Exp::*;
+
+        if let Some(ns_table) = self.ns_table {
+            solver.assert_eq(Extract(63, 63, Box::new(Var(desc))), bool_to_bit(ns_table))
+        }
+
+        if let Some(ap_table) = self.ap_table {
+            solver.assert_eq(Extract(62, 61, Box::new(Var(desc))), bits64(ap_table as u64 & 0b11, 2))
+        }
+
+        if let Some(uxn_table) = self.uxn_table {
+            solver.assert_eq(Extract(60, 60, Box::new(Var(desc))), bool_to_bit(uxn_table))
+        }
+
+        if let Some(pxn_table) = self.pxn_table {
+            solver.assert_eq(Extract(59, 59, Box::new(Var(desc))), bool_to_bit(pxn_table))
+        }
 
         // Bit 54 is UXN (Unprivileged execute-never)
         if let Some(uxn) = self.uxn {
@@ -323,7 +373,8 @@ impl PageAttrs for S1PageAttrs {
     }
 
     fn set_field<B: BV>(&mut self, attr: &str, bits: B) -> Option<()> {
-        if let Some((_, hi, lo)) = Self::fields().iter().find(|info| info.0 == attr) {
+        if let Some((_, hi, lo)) = Self::fields().iter().chain(S1_TABLE_ATTR_FIELDS.iter()).find(|info| info.0 == attr)
+        {
             let len = (hi - lo) + 1;
             if u64::from(bits.len()) != len {
                 return None;
@@ -333,6 +384,10 @@ impl PageAttrs for S1PageAttrs {
         }
 
         match attr {
+            "NSTable" => self.ns_table = Some(!bits.is_zero()),
+            "APTable" => self.ap_table = Some(bits.lower_u8()),
+            "UXNTable" => self.uxn_table = Some(!bits.is_zero()),
+            "PXNTable" => self.pxn_table = Some(!bits.is_zero()),
             "UXN" => self.uxn = Some(!bits.is_zero()),
             "PXN" => self.pxn = Some(!bits.is_zero()),
             "Contiguous" => self.contiguous = Some(!bits.is_zero()),
@@ -509,6 +564,17 @@ pub fn page_desc_bits<P: PageAttrs>(page: u64, attrs: P) -> Option<u64> {
     }
 }
 
+/// Next-level table address of a 4KB-granule table descriptor, bits 47:12
+/// (48-bit OA, TCR.DS = 0; the DS = 1 layout is not supported)
+pub const TABLE_ADDR_MASK: u64 = 0x0000_FFFF_FFFF_F000;
+
+/// Table descriptor bits: the given table word (its upper bits are
+/// kept, so a raw descriptor literal still works) plus the table
+/// attributes in bits 63:59 (stage 1 only, stage 2 has none)
+pub fn table_desc_bits<P: PageAttrs>(table: u64, attrs: &P) -> u64 {
+    (table & !0xFFF) | 0b11 | (attrs.bits().0 & (0b11111 << 59))
+}
+
 pub fn block_desc_bits<P: PageAttrs>(page: u64, attrs: P, level: u64) -> Option<u64> {
     assert!(level == 1 || level == 2);
 
@@ -568,8 +634,17 @@ impl<B: BV> Desc<B> {
 
     pub fn concrete_table_address(&self) -> Option<u64> {
         match self {
-            Desc::Concrete(desc) => Some(*desc & !0b11),
+            Desc::Concrete(desc) => Some(*desc & TABLE_ADDR_MASK),
             _ => None,
+        }
+    }
+
+    /// Table address of the initial value, so setup walks can pass
+    /// through a descriptor made symbolic by an earlier `?->`
+    pub fn initial_table_address(&self) -> u64 {
+        match self {
+            Desc::Concrete(desc) => *desc & TABLE_ADDR_MASK,
+            Desc::Symbolic(initial, _, _) => *initial & TABLE_ADDR_MASK,
         }
     }
 
@@ -808,13 +883,31 @@ impl<B: BV> PageTables<B> {
         }
     }
 
+    /// Like `lookup`, but a table referenced ahead of allocation (a
+    /// setup naming the page a later walk will create) is allocated
+    /// on demand, filling the gap with empty tables. Bounded so a
+    /// stray address cannot allocate a huge region.
+    fn lookup_or_alloc(&mut self, addr: u64) -> Option<Index> {
+        if let Some(i) = self.lookup(addr) {
+            return Some(i);
+        }
+        let next = self.base_addr + 4096 * self.tables.len() as u64;
+        if addr < next || addr >= next + 64 * 4096 || addr & 0xFFF != 0 {
+            return None;
+        }
+        while self.base_addr + 4096 * self.tables.len() as u64 <= addr {
+            self.alloc();
+        }
+        self.lookup(addr)
+    }
+
     pub fn update<F>(&mut self, level0: Index, va: VirtualAddress, update_desc: F, level: u64) -> Option<UpdateWalk>
     where
         B: BV,
         F: Fn(Desc<B>) -> Option<Desc<B>>,
     {
         log!(log::MEMORY, &format!("Creating page table mapping: 0x{:x} at level {}", va.bits, level));
-        if !(level == 1 || level == 2 || level == 3) {
+        if level > 3 {
             return None;
         }
 
@@ -824,8 +917,8 @@ impl<B: BV> PageTables<B> {
 
         *walk_info.pte_mut(0) = table_address(level0) + va.level_index(0) as u64;
 
-        // Create the level 1 and 2 descriptors
-        for i in 1..=(level - 1) {
+        // Step down to the table holding the entry, creating tables on the way
+        for i in 1..=level {
             if desc.is_concrete_invalid() {
                 log!(
                     log::MEMORY,
@@ -840,27 +933,12 @@ impl<B: BV> PageTables<B> {
                 self.get_mut(table)[va.level_index(i - 1)] = desc.clone();
             }
 
-            table = self.lookup(desc.concrete_table_address().unwrap())?;
+            table = self.lookup_or_alloc(desc.initial_table_address())?;
             desc = self.get(table)[va.level_index(i)].clone();
 
             *walk_info.table_mut(i) = table_address(table);
             *walk_info.pte_mut(i) = table_address(table) + va.level_index(i) as u64;
         }
-
-        let table = self.lookup(desc.concrete_table_address()?).unwrap_or_else(|| {
-            log!(
-                log::MEMORY,
-                &format!(
-                    "Creating level {} descriptor location 0x{:x} + {}",
-                    level - 1,
-                    table_address(table),
-                    va.level_index(level - 1)
-                )
-            );
-            let next_table = self.alloc();
-            self.get_mut(table)[va.level_index(level - 1)] = Desc::new_table(next_table);
-            next_table
-        });
 
         log!(
             log::MEMORY,
@@ -871,9 +949,6 @@ impl<B: BV> PageTables<B> {
                 va.level_index(level)
             )
         );
-
-        *walk_info.table_mut(level) = table_address(table);
-        *walk_info.pte_mut(level) = table_address(table) + va.level_index(level) as u64;
 
         let desc = &mut self.get_mut(table)[va.level_index(level)];
         *desc = update_desc(desc.clone())?;
@@ -891,8 +966,8 @@ impl<B: BV> PageTables<B> {
         attrs: P,
         level: u64,
     ) -> Option<UpdateWalk> {
-        if is_table && (level == 1 || level == 2) {
-            self.update(level0, va, |_| Some(Desc::Concrete(page | 0b11)), level)
+        if is_table && level <= 2 {
+            self.update(level0, va, |_| Some(Desc::Concrete(table_desc_bits(page, &attrs))), level)
         } else if level == 1 || level == 2 {
             self.update(level0, va, |_| Some(Desc::block(page, attrs.clone(), level)), level)
         } else if level == 3 {
@@ -911,8 +986,8 @@ impl<B: BV> PageTables<B> {
         attrs: P,
         level: u64,
     ) -> Option<UpdateWalk> {
-        if is_table && (level == 1 || level == 2) {
-            self.update(level0, va, |desc| Some(desc.or_bits(page | 0b11)), level)
+        if is_table && level <= 2 {
+            self.update(level0, va, |desc| Some(desc.or_bits(table_desc_bits(page, &attrs))), level)
         } else if level == 1 || level == 2 {
             self.update(level0, va, |desc| Some(desc.or_bits(block_desc_bits(page, attrs.clone(), level)?)), level)
         } else if level == 3 {
@@ -950,7 +1025,7 @@ impl<B: BV> PageTables<B> {
         let mut table = level0;
         for level in 0..3 {
             let table_addr = match &self.get(table)[va.level_index(level)] {
-                Desc::Concrete(bits) if bits & 0b11 == 0b11 => bits & !0xFFF,
+                Desc::Concrete(bits) if bits & 0b11 == 0b11 => bits & TABLE_ADDR_MASK,
                 _ => return None,
             };
             if table_addr < self.base_addr {
@@ -1312,7 +1387,7 @@ pub fn initial_translation_table_walk<B: BV>(
         });
     }
 
-    let l1pte = (l0desc & !0b11) + va.level_index(1) as u64 * 8;
+    let l1pte = (l0desc & TABLE_ADDR_MASK) + va.level_index(1) as u64 * 8;
     let l1desc = memory.read_initial(l1pte, 8).and_then(desc_to_u64)?;
     if is_block(l1desc) {
         let pa = pa(l1desc, va, 1);
@@ -1331,7 +1406,7 @@ pub fn initial_translation_table_walk<B: BV>(
         });
     }
 
-    let l2pte = (l1desc & !0b11) + va.level_index(2) as u64 * 8;
+    let l2pte = (l1desc & TABLE_ADDR_MASK) + va.level_index(2) as u64 * 8;
     let l2desc = memory.read_initial(l2pte, 8).and_then(desc_to_u64)?;
     if is_block(l2desc) {
         let pa = pa(l2desc, va, 2);
@@ -1340,7 +1415,7 @@ pub fn initial_translation_table_walk<B: BV>(
         return Ok(TranslationTableWalk { l0pte, l0desc, l1pte, l1desc, l2pte, l2desc, l3pte: 0, l3desc: 0, pa: 0 });
     }
 
-    let l3pte = (l2desc & !0b11) + va.level_index(3) as u64 * 8;
+    let l3pte = (l2desc & TABLE_ADDR_MASK) + va.level_index(3) as u64 * 8;
     let l3desc = memory.read_initial(l3pte, 8).and_then(desc_to_u64)?;
 
     if is_invalid(l2desc) {
@@ -1401,6 +1476,21 @@ mod tests {
     use isla_lib::smt::{smtlib::Def, Config, Context};
 
     use super::*;
+
+    #[test]
+    fn test_table_attr_bits() {
+        let (set, unknown) = S1PageAttrs::default().bits();
+        assert_eq!(unknown, 0);
+        assert_eq!(set >> 59, 0);
+        assert_eq!(S1PageAttrs::code().bits().1, 0);
+        assert_eq!(S1PageAttrs::unknown().bits().1 >> 59, 0b11111);
+
+        let mut attrs = S1PageAttrs::default();
+        attrs.set_field("APTable", B64::new(0b10, 2)).unwrap();
+        assert_eq!(table_desc_bits(0x28_3000, &attrs), 0x4000_0000_0028_3003);
+        assert!(attrs.set_field("APTable", B64::new(0b1, 1)).is_none());
+        assert!(S2PageAttrs::default().set_field("APTable", B64::new(0b10, 2)).is_none());
+    }
 
     #[test]
     fn test_va_index() {
