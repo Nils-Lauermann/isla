@@ -372,6 +372,27 @@ impl<B> Ctx<B> {
     }
 }
 
+/// Size with a binary unit suffix, e.g. 4K, 2M, 1G
+pub fn parse_size(s: &str) -> u64 {
+    let (n, unit) = s.split_at(s.len() - 1);
+    let shift = match unit {
+        "K" => 10,
+        "M" => 20,
+        "G" => 30,
+        _ => panic!("invalid size unit"),
+    };
+    u64::from_str_radix(n, 10).ok().and_then(|n| n.checked_mul(1 << shift)).expect("size out of range")
+}
+
+#[test]
+fn test_parse_size() {
+    assert_eq!(parse_size("4K"), 4096);
+    assert_eq!(parse_size("64K"), 65536);
+    assert_eq!(parse_size("2M"), 2097152);
+    assert_eq!(parse_size("1G"), 1073741824);
+    assert_eq!(parse_size("512G"), 549755813888);
+}
+
 #[derive(Debug, Clone)]
 pub enum Exp {
     Id(String),

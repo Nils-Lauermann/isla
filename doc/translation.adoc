@@ -74,6 +74,9 @@ aligned 4096 physical pa1 pa2;
 ----
 
 will require that `pa1` and `pa2` are disjoint and 4K aligned.
+The alignment can also be written with a `K`, `M` or `G` suffix
+(binary units), as in `aligned 4K physical pa1 pa2;` or
+`aligned 2M virtual x;`.
 
 Constraints upon addresses can be specified using the `assert` keyword, for example
 

@@ -59,6 +59,7 @@ pub Setup: Vec<Constraint> = {
 
 Aligned: u64 = {
     "aligned" <n:"natural"> => u64::from_str_radix(n, 10).unwrap(),
+    "aligned" <s:"size"> => parse_size(s),
     => isa_config.symbolic_addr_stride,
 }
 
@@ -168,6 +169,7 @@ extern {
         "natural" => Tok::Nat(<&'input str>),
         "hex" => Tok::Hex(<&'input str>),
         "bin" => Tok::Bin(<&'input str>),
+        "size" => Tok::Size(<&'input str>),
         "identity" => Tok::Identity,
         "s1table" => Tok::S1Table,
         "s2table" => Tok::S2Table,

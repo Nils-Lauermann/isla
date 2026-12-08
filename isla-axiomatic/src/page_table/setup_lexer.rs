@@ -27,6 +27,7 @@
 // (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+use regex::Regex;
 use std::fmt;
 
 use crate::page_table::setup::SetupParseError;
@@ -48,6 +49,7 @@ pub enum Tok<'input> {
     Id(&'input str),
     Hex(&'input str),
     Bin(&'input str),
+    Size(&'input str),
     Assert,
     As,
     At,
@@ -114,6 +116,7 @@ impl Keyword {
 }
 
 lazy_static! {
+    static ref SIZE_REGEX: Regex = Regex::new(r"^[0-9]+[KMG]\b").unwrap();
     static ref KEYWORDS: Vec<Keyword> = {
         use Tok::*;
         vec![
@@ -202,11 +205,33 @@ impl<'input> Iterator for SetupLexer<'input> {
             Some((from, bits, to)) => return Some(Ok((from, Bin(bits), to))),
         }
 
+        match self.lexer.consume_regex(&SIZE_REGEX) {
+            None => (),
+            Some((from, size, to)) => return Some(Ok((from, Size(size), to))),
+        }
+
         match self.lexer.consume_regex(&NAT_REGEX) {
             None => (),
             Some((from, n, to)) => return Some(Ok((from, Nat(n), to))),
         }
 
         Some(Err(SetupParseError::Lex { pos: self.lexer.pos }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lex(input: &str) -> Vec<String> {
+        SetupLexer::new(input).map(|t| t.map(|(_, tok, _)| tok.to_string()).unwrap_or_else(|_| "Err".to_string())).collect()
+    }
+
+    #[test]
+    fn size_token() {
+        assert_eq!(lex("aligned 2M virtual x;"), vec!["Aligned", "Size(\"2M\")", "Virtual", "Id(\"x\")", "Semi"]);
+        assert_eq!(lex("aligned 4096 physical pa"), vec!["Aligned", "Nat(\"4096\")", "Physical", "Id(\"pa\")"]);
+        assert_eq!(lex("2Mx")[0], "Nat(\"2\")");
+        assert_eq!(lex("2M_x")[0], "Nat(\"2\")");
     }
 }
