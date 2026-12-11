@@ -527,7 +527,7 @@ pub fn opcode_from_objdump<B: BV>(addr: B, objdump: &Objdump) -> Option<B> {
 
 fn label_from_nm(label: &str, nm: &str) -> Option<u64> {
     use regex::Regex;
-    let nm_re = Regex::new(&format!(r"([0-9a-fA-F]+) t {}", label)).unwrap();
+    let nm_re = Regex::new(&format!(r"(?m)^([0-9a-fA-F]+) [tT] {}\s*$", regex::escape(label))).unwrap();
     let c = nm_re.captures(nm)?;
     u64::from_str_radix(c.get(1)?.as_str(), 16).ok()
 }
