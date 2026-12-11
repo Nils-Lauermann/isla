@@ -771,6 +771,10 @@ pub const REGISTER_INIT: Name = Name { id: 23 };
 /// test file).
 pub const INTERRUPT_PENDING: Name = Name { id: 24 };
 
+/// [TERMINATION_PC] is a special function that checks if its argument
+/// is one of the task's termination addresses
+pub const TERMINATION_PC: Name = Name { id: 25 };
+
 static GENSYM: &str = "zzUGENSYMzU";
 
 impl<'ir> Symtab<'ir> {
@@ -887,6 +891,7 @@ impl<'ir> Symtab<'ir> {
         symtab.intern_constant(INSTR_ANNOUNCE, "zplatform_instr_announce");
         symtab.intern_constant(REGISTER_INIT, "zzUregister_initzU");
         symtab.intern_constant(INTERRUPT_PENDING, "interrupt_pending");
+        symtab.intern_constant(TERMINATION_PC, "termination_pc");
         symtab
     }
 
@@ -1187,6 +1192,8 @@ fn insert_instr_primops<B: BV>(
                     Instr::Call(loc.clone(), false, RESET_REGISTERS, args.clone(), *info)
                 } else if name == "interrupt_pending" {
                     Instr::Call(loc.clone(), false, INTERRUPT_PENDING, args.clone(), *info)
+                } else if name == "termination_pc" {
+                    Instr::Call(loc.clone(), false, TERMINATION_PC, args.clone(), *info)
                 } else if name == "read_register_from_vector" {
                     Instr::Call(loc.clone(), false, READ_REGISTER_FROM_VECTOR, args.clone(), *info)
                 } else if name == "write_register_from_vector" {

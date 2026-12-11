@@ -82,11 +82,19 @@ pub struct TaskState<B> {
     // Exit if we ever announce an instruction with all bits set to zero
     pub(super) zero_announce_exit: bool,
     pub(super) interrupts: Vec<TaskInterrupt<B>>,
+    // Addresses for which the termination_pc builtin returns true
+    pub(super) termination_pcs: Vec<u64>,
 }
 
 impl<B> TaskState<B> {
     pub fn new() -> Self {
-        TaskState { reset_registers: HashMap::new(), pc_limit: None, zero_announce_exit: true, interrupts: Vec::new() }
+        TaskState {
+            reset_registers: HashMap::new(),
+            pc_limit: None,
+            zero_announce_exit: true,
+            interrupts: Vec::new(),
+            termination_pcs: Vec::new(),
+        }
     }
 
     pub fn with_reset_registers(self, reset_registers: HashMap<Loc<Name>, Reset<B>>) -> Self {
@@ -99,6 +107,10 @@ impl<B> TaskState<B> {
 
     pub fn with_zero_announce_exit(self, b: bool) -> Self {
         TaskState { zero_announce_exit: b, ..self }
+    }
+
+    pub fn with_termination_pcs(self, termination_pcs: Vec<u64>) -> Self {
+        TaskState { termination_pcs, ..self }
     }
 
     pub fn add_interrupt(&mut self, interrupt: TaskInterrupt<B>) -> &mut Self {

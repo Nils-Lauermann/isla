@@ -632,6 +632,16 @@ fn smt_exp_to_value<B: BV>(exp: smtlib::Exp<Sym>, solver: &mut Solver<B>) -> Res
     Ok(v)
 }
 
+fn termination_pc<B: BV>(pc: &Val<B>, task_state: &TaskState<B>, info: SourceLoc) -> Result<bool, ExecError> {
+    if task_state.termination_pcs.is_empty() {
+        return Ok(false);
+    }
+    match pc {
+        Val::Bits(bv) => Ok(task_state.termination_pcs.contains(&bv.lower_u64())),
+        _ => Err(ExecError::Type("Program counter contains non-bitvector or symbolic value".to_string(), info)),
+    }
+}
+
 pub fn interrupt_pending<'ir, B: BV>(
     tid: usize,
     task_id: TaskId,
@@ -898,6 +908,15 @@ fn run_special_primop<'ir, B: BV>(
     } else if f == INTERRUPT_PENDING {
         let pending = interrupt_pending(tid, task_id, frame, task_state, shared_state, solver, info)?;
         assign(tid, loc, Val::Bool(pending), &mut frame.local_state, shared_state, solver, info)?;
+        frame.pc += 1
+    } else if f == TERMINATION_PC {
+        assert!(args.len() == 1);
+        let pc = eval_exp(&args[0], &mut frame.local_state, shared_state, solver, info)?.into_owned();
+        let terminate = termination_pc(&pc, task_state, info)?;
+        if terminate {
+            log_from!(tid, log::VERBOSE, &format!("Termination PC reached: {:?}", pc));
+        }
+        assign(tid, loc, Val::Bool(terminate), &mut frame.local_state, shared_state, solver, info)?;
         frame.pc += 1
     } else if f == ITE_PHI {
         let mut true_value = None;

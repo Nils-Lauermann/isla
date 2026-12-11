@@ -308,6 +308,30 @@ the section in the ELF. There is a check to ensure this does not clash
 with any of the the generated thread sections. It will be assembled at
 the specified address in the generated ELF.
 
+=== Breakpoints
+
+A thread can list addresses at which it terminates:
+
+[source,toml]
+----
+[thread.0]
+code = """
+     ldr x0, [x1]
+"""
+breakpoints = [0x4242000, "handler_end"]
+----
+
+An integer or a `"0x..."` string is an absolute address, any other
+string is a label in a thread or section. A thread terminates when
+its program counter reaches one of its breakpoints, before fetching
+the instruction there, so the address does not need to be mapped or
+contain code. The address just past the thread's code is always a
+breakpoint. Breakpoints are per thread.
+
+This requires an architecture that calls the `termination_pc`
+builtin before each cycle; with breakpoints in the test, any other
+architecture is rejected.
+
 === Self-modifying code
 
 To constraint the non-determinism for self-modifying code, we must

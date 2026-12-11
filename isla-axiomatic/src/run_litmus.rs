@@ -71,6 +71,7 @@ use crate::smt_model::Model;
 #[derive(Debug)]
 pub enum LitmusRunError<E> {
     NoMain,
+    NoTerminationPc,
     Trace(TraceError),
     Footprint(FootprintError),
     PageTableSetup(SetupError),
@@ -95,6 +96,10 @@ impl<E: fmt::Display> fmt::Display for LitmusRunError<E> {
                 f,
                 "There is no `main` function in the specified architecture.\
                  This function is used as the entry point for each thread in a litmus test."
+            ),
+            NoTerminationPc => write!(
+                f,
+                "The test has breakpoints, but the specified architecture never calls the `termination_pc` builtin."
             ),
             Trace(err) => write!(f, "Error during symbolic execution: {}", err),
             Footprint(err) => write!(f, "{}", err),
@@ -322,14 +327,23 @@ where
         None => return Err(LitmusRunError::NoMain),
     };
 
+    // Without the builtin the breakpoints would be silently ignored
+    if litmus.threads.iter().any(|thread| !thread.breakpoints().is_empty())
+        && !shared_state.externs.values().any(|(_, _, primop)| *primop == "termination_pc")
+    {
+        return Err(LitmusRunError::NoTerminationPc);
+    }
+
     let task_states: Vec<_> = litmus
         .threads
         .iter()
         .map(|thread| {
             let reset = resets_with_mirrors(thread.reset(), all_addrs, &litmus.objdump, isa_config, shared_state);
 
-            let mut task_state =
-                TaskState::new().with_reset_registers(reset).with_zero_announce_exit(isa_config.zero_announce_exit);
+            let mut task_state = TaskState::new()
+                .with_reset_registers(reset)
+                .with_zero_announce_exit(isa_config.zero_announce_exit)
+                .with_termination_pcs(thread.termination_pcs());
 
             for (n, interrupt) in thread.interrupts().iter().enumerate() {
                 let reset =
@@ -606,8 +620,9 @@ where
                 &mut memory_model_symtab,
             )
             .map_err(internal_err)?;
-            // Threads terminate by fetching past their code; that stray fetch
-            // has no objdump opcode and would make every candidate unsat
+            // Without the termination_pc builtin threads terminate by fetching
+            // past their code; that stray fetch has no objdump opcode and would
+            // make every candidate unsat
             if !opts.ignore_ifetch {
                 exec.smt_events.retain(|ev| {
                     if !ev.is_ifetch {

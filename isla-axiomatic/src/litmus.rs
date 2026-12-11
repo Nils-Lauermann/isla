@@ -739,6 +739,24 @@ struct ThreadInit {
     inits: Vec<(Name, u64)>,
     reset: HashMap<Loc<Name>, exp::Exp<String>>,
     interrupts: Vec<Interrupt>,
+    breakpoints: Vec<u64>,
+}
+
+/// A breakpoint is an absolute address (TOML integer or 0x/#x string)
+/// or the name of a label in any thread or section.
+fn parse_breakpoint(value: &Value, objdump: &Objdump) -> Result<u64, String> {
+    match value {
+        Value::Integer(i) => u64::try_from(*i).map_err(|_| format!("Breakpoint address {} is negative", i)),
+        Value::String(s) => {
+            let s = s.trim();
+            if s.starts_with("0x") || s.starts_with("#x") {
+                parse_address(s)
+            } else {
+                label_from_objdump(s, objdump).ok_or_else(|| format!("Could not find breakpoint label {}", s))
+            }
+        }
+        _ => Err("Breakpoints must be integers or strings".to_string()),
+    }
 }
 
 fn parse_interrupt<B: BV>(
@@ -802,7 +820,14 @@ fn parse_thread_initialization<B: BV>(
         Vec::new()
     };
 
-    Ok(ThreadInit { inits, reset, interrupts })
+    let breakpoints = if let Some(value) = thread.get("breakpoints") {
+        let values = value.as_array().ok_or_else(|| "Thread breakpoints must be an array".to_string())?;
+        values.iter().map(|value| parse_breakpoint(value, objdump)).collect::<Result<_, _>>()?
+    } else {
+        Vec::new()
+    };
+
+    Ok(ThreadInit { inits, reset, interrupts, breakpoints })
 }
 
 fn parse_self_modify_region<B: BV>(toml_region: &Value, objdump: &Objdump) -> Result<Region<B>, String> {
@@ -901,6 +926,7 @@ pub struct AssembledThread {
     pub inits: Vec<(Name, u64)>,
     pub reset: HashMap<Loc<Name>, exp::Exp<String>>,
     pub interrupts: Vec<Interrupt>,
+    pub breakpoints: Vec<u64>,
     pub code: Vec<u8>,
     pub source: String,
 }
@@ -953,6 +979,25 @@ impl Thread {
         match self {
             Thread::Assembled(t) => &t.interrupts,
             Thread::IR(_) => &[],
+        }
+    }
+
+    pub fn breakpoints(&self) -> &[u64] {
+        match self {
+            Thread::Assembled(t) => &t.breakpoints,
+            Thread::IR(_) => &[],
+        }
+    }
+
+    /// The breakpoints and the address just past the thread's code
+    pub fn termination_pcs(&self) -> Vec<u64> {
+        match self {
+            Thread::Assembled(t) => {
+                let mut pcs = vec![t.address + t.code.len() as u64];
+                pcs.extend(&t.breakpoints);
+                pcs
+            }
+            Thread::IR(_) => Vec::new(),
         }
     }
 }
@@ -1148,11 +1193,17 @@ impl<B: BV> Litmus<B> {
                         inits: init.inits,
                         reset: init.reset,
                         interrupts: init.interrupts,
+                        breakpoints: init.breakpoints,
                         code,
                         source: source.to_string(),
                     }))
                 }
-                ThreadBody::Call(call) => Ok(Thread::IR(IRThread { name, inits: init.inits, reset: init.reset, call })),
+                ThreadBody::Call(call) => {
+                    if !init.breakpoints.is_empty() {
+                        return Err(format!("Thread {} has breakpoints but no code", name));
+                    }
+                    Ok(Thread::IR(IRThread { name, inits: init.inits, reset: init.reset, call }))
+                }
             })
             .collect::<Result<_, String>>()?;
 
